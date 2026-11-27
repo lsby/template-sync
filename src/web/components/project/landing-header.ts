@@ -140,7 +140,7 @@ export class 落地页头部组件 extends 组件基类<发出事件类型, 监�
       当前项目区.style.transform = 'scale(1.0)'
     }
     当前项目区.onclick = (): void => {
-      window.location.assign('./landing.html')
+      window.location.assign('./')
     }
 
     标志总容器.appendChild(主项目图标容器)
