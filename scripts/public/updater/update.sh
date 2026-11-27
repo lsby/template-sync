@@ -50,7 +50,7 @@ done
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 ROOT="$( cd "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd )"
-APP_DIR="$ROOT/lsby-template-sync.app"
+APP_DIR="$ROOT/template-sync.app"
 DATA_DIR="$ROOT/data"
 DB_DIR="$DATA_DIR/db"
 BACKUPS_DIR="$DATA_DIR/backups"
@@ -370,7 +370,7 @@ expand_validated_zip() {
     unzip -q -o "$zip_file" -d "$STAGING_DIR"
   fi
 
-  local staged_app="$STAGING_DIR/lsby-template-sync.app"
+  local staged_app="$STAGING_DIR/template-sync.app"
   local staged_pkg="$staged_app/Contents/Resources/app/package.json"
   local staged_bin="$staged_app/Contents/MacOS/lsby-template-sync"
 
@@ -530,7 +530,7 @@ select_update_zip "$PACKAGE_PATH" "$DOWNLOAD_PATH"
 assert_zip_sha256 "$DOWNLOAD_PATH"
 expand_validated_zip "$DOWNLOAD_PATH"
 
-STAGED_APP_DIR="$STAGING_DIR/lsby-template-sync.app"
+STAGED_APP_DIR="$STAGING_DIR/template-sync.app"
 NEW_PACKAGE_PATH="$STAGED_APP_DIR/Contents/Resources/app/package.json"
 assert_package_identity "$PACKAGE_PATH" "$NEW_PACKAGE_PATH"
 
@@ -584,9 +584,9 @@ for entry in "$STAGING_DIR"/*; do
   fi
 done
 
-if [ -d "$ROOT/lsby-template-sync.app" ]; then
-  chmod -R +x "$ROOT/lsby-template-sync.app/Contents/MacOS" 2>/dev/null || true
-  xattr -dr com.apple.quarantine "$ROOT/lsby-template-sync.app" 2>/dev/null || true
+if [ -d "$ROOT/template-sync.app" ]; then
+  chmod -R +x "$ROOT/template-sync.app/Contents/MacOS" 2>/dev/null || true
+  xattr -dr com.apple.quarantine "$ROOT/template-sync.app" 2>/dev/null || true
 fi
 if [ -f "$ROOT/update.command" ]; then
   chmod +x "$ROOT/update.command" 2>/dev/null || true
