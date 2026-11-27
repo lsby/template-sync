@@ -35,7 +35,7 @@ jobs:
         run: pnpm config set node-linker hoisted
 
       - name: 安装依赖
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --package-import-method=copy
 
       - name: 恢复项目配置密钥
         shell: pwsh
