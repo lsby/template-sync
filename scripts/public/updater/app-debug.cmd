@@ -9,7 +9,7 @@ if exist "data\update-in-progress" (
   exit /b 1
 )
 
-set "ENV_FILE_PATH=app\.env\.env.production.electron"
+set "ENV_FILE_PATH=%~dp0app\.env\.env.production.electron"
 set "DEBUG=@lsby:*,@lsby:template-sync:*"
 start /wait "" "app\lsby-template-sync.exe"
 if errorlevel 1 (
@@ -17,4 +17,3 @@ if errorlevel 1 (
   echo [ERROR] Application exited with error code: %errorlevel%
   pause
 )
-

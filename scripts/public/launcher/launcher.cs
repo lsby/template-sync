@@ -182,8 +182,8 @@ namespace LsbyLauncher
                     string[] envFiles = Directory.GetFiles(envDir, ".env.production.*");
                     if (envFiles.Length > 0)
                     {
-                        string relativePath = Path.Combine("app", ".env", Path.GetFileName(envFiles[0]));
-                        Environment.SetEnvironmentVariable("ENV_FILE_PATH", relativePath);
+                        string fullPath = Path.GetFullPath(envFiles[0]);
+                        Environment.SetEnvironmentVariable("ENV_FILE_PATH", fullPath);
                     }
                 }
             }
@@ -200,6 +200,8 @@ namespace LsbyLauncher
             appProcess.StartInfo.CreateNoWindow = true;
             appProcess.StartInfo.RedirectStandardOutput = true;
             appProcess.StartInfo.RedirectStandardError = true;
+            appProcess.StartInfo.StandardOutputEncoding = Encoding.UTF8;
+            appProcess.StartInfo.StandardErrorEncoding = Encoding.UTF8;
 
             appProcess.OutputDataReceived += (s, e) =>
             {

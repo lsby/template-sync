@@ -42,7 +42,7 @@ export class 用户信息组件 extends 组件基类<发出事件类型, 监听�
     let 退出按钮 = new 危险按钮({
       文本: '退出登录',
       点击处理函数: async (): Promise<void> => {
-        API管理器.清除token()
+        await API管理器.清除token()
         window.location.assign('/login.html')
       },
     })

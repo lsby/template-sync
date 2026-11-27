@@ -12,7 +12,7 @@ import bcrypt from 'bcryptjs'
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import { 系统配置ID } from '../../../global/const'
-import { 环境变量 } from '../../../global/env'
+import { 获得环境变量 } from '../../../global/env/env'
 import { kysely插件 } from '../../../global/plugin'
 import { 验证密码, 验证用户名 } from '../../../model/user/user-validation'
 
@@ -21,7 +21,7 @@ let 接口方法 = 'post' as const
 
 let 接口逻辑实现 = 接口逻辑.空逻辑().绑定(
   接口逻辑.构造(
-    [new JSON参数解析插件(z.object({ userName: z.string(), userPassword: z.string() }), {}), kysely插件],
+    [new JSON参数解析插件(z.object({ userName: z.string(), userPassword: z.string() }).strict(), {}), kysely插件],
     async (参数, _逻辑附加参数, 请求附加参数) => {
       let _log = 请求附加参数.log.extend(接口路径)
       let 注册参数 = 参数.json
@@ -55,7 +55,7 @@ let 接口逻辑实现 = 接口逻辑.空逻辑().绑定(
           .values({
             id: 用户ID,
             name: 注册参数.userName,
-            pwd: await bcrypt.hash(注册参数.userPassword, 环境变量.BCRYPT_ROUNDS),
+            pwd: await bcrypt.hash(注册参数.userPassword, 获得环境变量().BCRYPT_ROUNDS),
             is_admin: 0,
           })
           .execute()
@@ -82,8 +82,8 @@ let 接口错误类型描述 = z.enum([
   '密码过长',
   '注册未启用',
 ])
-let 接口正确类型描述 = z.object({})
+let 接口正确类型描述 = z.object({}).strip()
 
 export default new 接口(接口路径, 接口方法, 接口逻辑实现, new 常用接口返回器(接口错误类型描述, 接口正确类型描述), {
-  支持纯前端模式: true,
+  浏览器支持: '纯前端',
 })

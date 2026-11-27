@@ -23,7 +23,7 @@ $DbBackupDir = Join-Path $WorkDir 'db.backup'
 $MarkerPath = Join-Path $DataDir 'update-in-progress'
 $PackagePath = Join-Path $AppDir 'package.json'
 $AppExeName = 'lsby-template-sync.exe'
-$AppProcessName = 'template-sync'
+$AppProcessName = 'lsby-template-sync'
 $script:DownloadSha256 = $ExpectedSha256
 $script:ResolvedGitHubToken = if ($GitHubToken -ne '') { $GitHubToken } else { [string]$env:GITHUB_TOKEN }
 
@@ -166,7 +166,7 @@ function Select-UpdateZip($Package, [string]$Destination) {
     '2' { Download-LatestGitHubRelease $Package (Read-Host 'GitHub 仓库地址') $Destination }
     '3' {
       Require-ManualSha256
-      Download-File $ZipUrl $Destination
+      Download-File (Read-Host 'ZIP 下载地址') $Destination
     }
     '4' {
       Require-ManualSha256
@@ -214,11 +214,8 @@ function Expand-ValidatedZip([string]$ZipPath) {
   }
   $stagedAppDir = Join-Path $StagingDir 'app'
   if (@(Get-PrismaMigrationNames $stagedAppDir).Count -gt 0) {
-    if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir 'resources\app\node_modules\prisma\build\index.js') -PathType Leaf)) {
-      throw 'ZIP 缺少 Prisma CLI'
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir 'resources\app\node_modules\@prisma\studio-core\dist\data\bff\index.cjs') -PathType Leaf)) {
-      throw 'ZIP 中的 Prisma CLI 依赖不完整'
+    if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir 'resources\app\dist\scripts\db\push-prod.js') -PathType Leaf)) {
+      throw 'ZIP 缺少 push-prod.js'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $stagedAppDir 'prisma.config.ts') -PathType Leaf)) { throw 'ZIP 缺少 prisma.config.ts' }
   }

@@ -4,8 +4,18 @@ import fs from 'fs'
 import path from 'path'
 import { z } from 'zod'
 
-let 仓库模式 = z.union([z.string(), z.object({ type: z.string().optional(), url: z.string() })]).optional()
-let 包信息模式 = z.object({ name: z.string(), version: z.string(), repository: 仓库模式 })
+let 仓库模式 = z
+  .union([z.string(), z.object({ type: z.string().optional(), url: z.string() }).passthrough()])
+  .optional()
+let 包信息模式 = z
+  .object({
+    name: z.string(),
+    version: z.string(),
+    type: z.string().optional(),
+    main: z.string().optional(),
+    repository: 仓库模式,
+  })
+  .passthrough()
 
 export function 获得Prisma迁移名称组(迁移目录: string): string[] {
   if (fs.existsSync(迁移目录) === false) return []
@@ -48,6 +58,8 @@ export async function 写入AppPackageJson(项目根目录: string, 便携包目
       {
         name: 源包信息.name,
         version: 源包信息.version,
+        ...(源包信息.type === undefined ? {} : { type: 源包信息.type }),
+        ...(源包信息.main === undefined ? {} : { main: 源包信息.main }),
         ...(首个Prisma迁移名称 === undefined ? {} : { prismaMigrationBaseline: 首个Prisma迁移名称 }),
         ...(源包信息.repository === undefined ? {} : { repository: 源包信息.repository }),
       },
@@ -72,7 +84,7 @@ export async function 生成Electron便携资源(项目根目录: string, 便携
     if (fs.existsSync(资源路径) === true) {
       fs.rmSync(资源路径, { force: true })
     }
-    execSync(`ditto -c -k --sequesterRsrc "${便携包目录}" "${资源路径}"`, { stdio: 'inherit' })
+    execSync(`ditto -c -k --sequesterRsrc "${便携包目录}" "${资源路径}"`, { stdio: ['ignore', 'inherit', 'inherit'] })
   } else {
     await 创建便携压缩包(便携包目录, 资源路径)
   }

@@ -1,22 +1,42 @@
 import inquirer from 'inquirer'
 import {
   优雅终止全部任务进程,
+  定义任务,
   强制终止全部任务进程,
   打印任务列表,
   执行任务,
   type 任务表类型,
   type 任务配置,
-} from './task-runner'
-import { 任务表 } from './taskfile'
+} from './model/task-runner'
+import { 保存上次任务, 模糊过滤并排序任务, 读取上次任务, type 候选任务项 } from './model/task-search'
+import { 构建任务表 } from './taskfile/taskfile-build'
+import { 数据库任务表 } from './taskfile/taskfile-db'
+import { 开发任务表 } from './taskfile/taskfile-dev'
+import { 外挂LFS任务表 } from './taskfile/taskfile-external-lfs'
+import { 生成任务表 } from './taskfile/taskfile-generate'
+import { 质量任务表 } from './taskfile/taskfile-quality'
+import { 发布任务表 } from './taskfile/taskfile-release'
+import { 初始化任务表 } from './taskfile/taskfile-setup'
+import { 测试任务表 } from './taskfile/taskfile-test'
 
-import { 保存上次任务, 模糊过滤并排序任务, 读取上次任务, type 候选任务项 } from './task-search'
+let 任务表 = 定义任务({
+  ...生成任务表,
+  ...质量任务表,
+  ...构建任务表,
+  ...初始化任务表,
+  ...数据库任务表,
+  ...开发任务表,
+  ...外挂LFS任务表,
+  ...测试任务表,
+  ...发布任务表,
+})
 
 type 任务选项 = 候选任务项
 
 function 打印帮助(): void {
   console.log(`用法:
   npm run task
-  npm run task -- <任务名称> [--env <环境文件>] [--dry-run] [-- <任务参数>]
+  npm run task -- <任务名称> [--env <环境文件>] [--dry-run] [--prepare-only] [-- <任务参数>]
   npm run task -- --list
   npm run task -- --list-all`)
 }
@@ -27,6 +47,7 @@ function 获得详细说明(任务名称: string, 任务: 任务配置): string 
   let 说明组 = [任务.详细说明 ?? `执行“${任务.说明}”任务。`, `前置任务：${依赖说明}。`]
   if (任务.环境文件 !== undefined) 说明组.push(`环境文件：${任务.环境文件}。`)
   if (任务.传递参数 === true) 说明组.push('支持在第二个 -- 后传递任务参数。')
+  if (任务.准备运行 !== undefined) 说明组.push('正式执行前会集中收集运行选项，可使用 --prepare-only 仅完成准备。')
   说明组.push(`执行：npm run task -- ${任务名称}`)
   return 说明组.join('\n')
 }
@@ -82,11 +103,16 @@ if (执行器参数.includes('--help') === true || 执行器参数.includes('-h'
   let 任务名称: string | undefined
   let 环境文件: string | undefined
   let 仅显示计划 = false
+  let 仅准备 = false
   for (let 索引 = 0; 索引 < 执行器参数.length; 索引 += 1) {
     let 参数 = 执行器参数[索引]
     if (参数 === undefined) throw new Error(`执行器参数索引越界: ${索引}`)
     if (参数 === '--dry-run') {
       仅显示计划 = true
+      continue
+    }
+    if (参数 === '--prepare-only') {
+      仅准备 = true
       continue
     }
     if (参数 === '--env') {
@@ -99,8 +125,10 @@ if (执行器参数.includes('--help') === true || 执行器参数.includes('-h'
     if (任务名称 !== undefined) throw new Error(`只能指定一个任务，已收到: ${任务名称}、${参数}`)
     任务名称 = 参数
   }
-  任务名称 ??= await 选择任务()
-  await 保存上次任务(任务名称)
+  if (任务名称 === undefined) {
+    任务名称 = await 选择任务()
+    await 保存上次任务(任务名称)
+  }
 
   let 退出状态: { 处理Promise: Promise<void> | null; 信号: 'SIGINT' | 'SIGTERM' | null } = {
     处理Promise: null,
@@ -126,6 +154,7 @@ if (执行器参数.includes('--help') === true || 执行器参数.includes('-h'
       ...(环境文件 === undefined ? {} : { 环境文件 }),
       传递参数: 任务参数,
       仅显示计划,
+      仅准备,
       取消信号: 取消控制器.signal,
     })
     if (退出状态.处理Promise !== null) await 退出状态.处理Promise

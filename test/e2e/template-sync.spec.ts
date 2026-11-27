@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { 演示_完成, 演示_开场, 演示_点击, 演示_输入 } from '../../src/model/test-interactive'
+import { 演示_完成, 演示_开场, 演示_点击, 演示_输入 } from './support/demo-mode'
 
 test.describe('Template Sync E2E', (): void => {
   test('模板同步正常流程', async ({ page }): Promise<void> => {

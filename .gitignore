@@ -3,9 +3,10 @@
 # =========================
 /node_modules
 /OCR-portable-python*
-/.env/.env.*
-!/.env/*.example
-/deploy/servers.local.json
+/.env/*.decode
+/.project-config.key
+/.external-lfs/recovery/
+/.external-lfs/operation.lock
 /test/unit/unit-test.test.ts
 
 # =========================
@@ -15,6 +16,7 @@
 /out
 /package
 /release
+/release-info.json
 /android
 
 # =========================

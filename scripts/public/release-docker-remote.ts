@@ -4,43 +4,39 @@ import inquirer from 'inquirer'
 import { NodeSSH } from 'node-ssh'
 import * as path from 'path'
 import { z } from 'zod'
-import { 发现环境文件 } from '../setup/env-files-core.mjs'
+import { 读取环境文件明文 } from '../setup/env-crypto-core.mjs'
+import { 读取部署服务器配置 } from './deploy-env'
+import { 写入发布信息, 创建发布信息, 删除发布信息, 发布信息文件名 } from './release-info'
+import { 执行数据库预演与准备, 执行新服务失败回滚 } from './tools/database-preflight'
+import { 执行数据库同步 } from './tools/database-sync'
+import { 获得非回滚旧镜像列表 } from './tools/docker-image'
 import { 日志类 } from './tools/model'
 import {
   上传文件,
-  下载文件,
+  保留Compose服务镜像,
+  准备Docker构建空间,
   压缩项目,
   执行远程命令,
+  检查远程删除目标,
+  清理Compose服务回滚镜像,
   清理旧镜像,
+  等待Compose应用就绪,
   获取Compose命令,
+  获取Compose服务镜像快照,
   获取Compose镜像列表,
   获取完整忽略名单,
+  获得安全远程项目根目录,
+  获得相对环境文件路径,
   转义PosixShell参数,
   远程路径是否存在,
 } from './tools/tools'
 
 let 本地根目录 = path.resolve(import.meta.dirname, '../', '../')
-let 服务器配置模式 = z.object({
-  name: z.string().min(1),
-  host: z.string().min(1),
-  username: z.string().min(1),
-  password: z.string().min(1),
-  useMirror: z.boolean(),
-  deployRootDir: z.string().min(1).nullable(),
-})
-
-let 服务器配置路径 = path.resolve(本地根目录, process.env['DEPLOY_SERVERS_FILE'] ?? 'deploy/servers.local.json')
-if (fs.existsSync(服务器配置路径) === false) {
-  throw new Error('缺少 deploy/servers.local.json，请先运行 npm run task -- setup:env')
-}
-let 服务器配置组 = z
-  .array(服务器配置模式)
-  .min(1)
-  .parse(JSON.parse(fs.readFileSync(服务器配置路径, 'utf8')))
+let 服务器配置组 = 读取部署服务器配置(本地根目录)
 let 服务器列表 = 服务器配置组.map((配置) => ({ name: 配置.name, value: 配置 }))
 
 // 读取项目名称
-let 包信息模式 = z.object({ name: z.string() })
+let 包信息模式 = z.object({ name: z.string() }).passthrough()
 
 let { name: 原始项目名称 } = 包信息模式.parse(
   JSON.parse(fs.readFileSync(path.join(path.resolve(import.meta.dirname, '../', '../'), 'package.json'), 'utf8')),
@@ -48,39 +44,6 @@ let { name: 原始项目名称 } = 包信息模式.parse(
 let 项目名称 = 原始项目名称.replace('@', '').replace(/\//g, '-')
 if (/^[a-z0-9][a-z0-9._-]*$/u.test(项目名称) === false)
   throw new Error(`package.json 中的项目名称无法安全用于部署路径: ${原始项目名称}`)
-
-function 获得安全远程项目根目录(部署根目录: string): { 部署根目录: string; 项目根目录: string } {
-  let 规范化部署根目录 = path.posix.normalize(部署根目录.trim())
-  if (规范化部署根目录 === '' || path.posix.isAbsolute(规范化部署根目录) === false) {
-    throw new Error(`远程部署根目录必须是非空的 POSIX 绝对路径: ${部署根目录}`)
-  }
-  let 项目根目录 = path.posix.resolve(规范化部署根目录, 项目名称)
-  let 相对路径 = path.posix.relative(规范化部署根目录, 项目根目录)
-  if (
-    相对路径 === '' ||
-    相对路径 === '..' ||
-    相对路径.startsWith('../') === true ||
-    path.posix.isAbsolute(相对路径) === true
-  ) {
-    throw new Error(`远程项目目录必须严格位于部署根目录内: ${项目根目录}`)
-  }
-  return { 部署根目录: 规范化部署根目录, 项目根目录 }
-}
-
-function 检查远程删除目标(项目根目录: string, 删除目标: string, 是否允许项目根目录 = false): void {
-  let 规范化项目根目录 = path.posix.resolve(项目根目录)
-  let 规范化删除目标 = path.posix.resolve(删除目标)
-  if (是否允许项目根目录 === true && 规范化删除目标 === 规范化项目根目录) return
-  let 相对路径 = path.posix.relative(规范化项目根目录, 规范化删除目标)
-  if (
-    相对路径 === '' ||
-    相对路径 === '..' ||
-    相对路径.startsWith('../') === true ||
-    path.posix.isAbsolute(相对路径) === true
-  ) {
-    throw new Error(`拒绝删除项目目录边界外的路径: ${删除目标}`)
-  }
-}
 
 // 本地
 let 本地压缩包路径: string = path.join(本地根目录, `${项目名称}.tar.gz`)
@@ -131,7 +94,7 @@ async function 主函数(): Promise<void> {
         { name: '开发环境 (development)', value: 'development' },
         { name: '生产环境 (production)', value: 'production' },
       ],
-      default: 'production',
+      default: 'development',
       when: (待回答: any): boolean => 待回答.模式 !== 'delete',
     },
     {
@@ -232,7 +195,10 @@ async function 主函数(): Promise<void> {
     // 获取远程部署根目录并初始化路径
     let 原始远程部署根目录 =
       目标服务器.deployRootDir ?? (await 执行远程命令(sshClient, 'echo $HOME', { 打印输出: false })).stdout.trim()
-    let { 部署根目录: 远程部署根目录, 项目根目录: 远程项目根目录 } = 获得安全远程项目根目录(原始远程部署根目录)
+    let { 部署根目录: 远程部署根目录, 项目根目录: 远程项目根目录 } = 获得安全远程项目根目录(
+      原始远程部署根目录,
+      项目名称,
+    )
     let 远程上传目录 = path.posix.resolve(远程项目根目录, 'upload')
     let 远程压缩包路径: string = path.posix.resolve(远程上传目录, `${项目名称}.tar.gz`)
     let 远程构建目录 =
@@ -245,6 +211,10 @@ async function 主函数(): Promise<void> {
         ? path.posix.resolve(远程项目根目录, 'run', 环境)
         : path.posix.resolve(远程项目根目录, 'run')
     let 远程运行部署目录: string = path.posix.resolve(远程运行目录, 'deploy')
+
+    if (['build', 'run', 'redeploy'].includes(模式)) {
+      await 准备Docker构建空间(sshClient, 远程部署根目录, 日志)
+    }
 
     日志.打印(`📂 远程路径初始化完成:`)
     日志.打印(`- 远程部署根目录: ${远程部署根目录}`)
@@ -261,12 +231,19 @@ async function 主函数(): Promise<void> {
       let 某个docker文件目录 = path.posix.resolve(远程运行部署目录, 环境)
 
       if ((await 远程路径是否存在(sshClient, 某个docker文件目录)) === true) {
-        重部署前镜像列表 = await 获取Compose镜像列表(sshClient, 某个docker文件目录, `${项目名称}-${环境}`, compose命令)
+        let 相对环境文件 = 获得相对环境文件路径(环境)
+        重部署前镜像列表 = await 获取Compose镜像列表(
+          sshClient,
+          某个docker文件目录,
+          `${项目名称}-${环境}`,
+          compose命令,
+          相对环境文件,
+        )
 
         日志.打印(`🛑 [redeploy] 为了避免删目录时与 Docker Daemon 产生权限冲突，先停止旧容器...`)
         await 执行远程命令(
           sshClient,
-          `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} down --remove-orphans`,
+          `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} down --remove-orphans`,
           { 工作目录: 某个docker文件目录, 抛出错误: false },
         )
       }
@@ -283,13 +260,15 @@ async function 主函数(): Promise<void> {
       let 环境文件名表 = { development: '.env/.env.development.web', production: '.env/.env.production.web' }
       let envFile = 环境文件名表[Docker环境]
       if (fs.existsSync(path.join(本地根目录, envFile)) === false) {
-        throw new Error(`找不到对应的环境变量文件: ${envFile}，请先运行 npm run task -- setup:env`)
+        throw new Error(`找不到对应的环境变量文件: ${envFile}`)
       }
       let 打包环境文件 = envFile
       if (复用本地构建 === true) {
         日志.打印(`📦 正在本地生成、检查并预构建项目 (使用 ${envFile}，避免服务器内存溢出假死)...`)
         await 执行本地命令(`npm run task -- build:all --env ${envFile}`, { 工作目录: 本地根目录 })
       }
+      let 发布信息路径 = 写入发布信息(本地根目录, 创建发布信息(本地根目录, envFile))
+      日志.打印(`✅ 已生成 Docker 构建发布信息: ${发布信息路径}`)
 
       日志.打印(`🧹 清理旧的本地压缩包`)
       if (fs.existsSync(本地压缩包路径) === true) {
@@ -298,22 +277,22 @@ async function 主函数(): Promise<void> {
 
       日志.打印(`📦 正在打包项目 (根目录: ${本地根目录})...`)
       let 忽略名单 = 获取完整忽略名单(本地根目录)
-      let 强制包含文件组 = 发现环境文件(本地根目录).map((环境文件) => 环境文件.示例文件)
+      let 强制包含文件组: string[] = [发布信息文件名]
       let 覆盖文本文件组: Array<{ 相对路径: string; 内容: string }> = [
-        { 相对路径: 打包环境文件, 内容: fs.readFileSync(path.resolve(本地根目录, envFile), 'utf8') },
+        { 相对路径: 打包环境文件, 内容: 读取环境文件明文(本地根目录, envFile) },
       ]
+      let Docker忽略文件相对路径 = '.dockerignore'
+      let Docker忽略内容 = fs
+        .readFileSync(path.resolve(本地根目录, Docker忽略文件相对路径), 'utf8')
+        .replaceAll('\r\n', '\n')
       if (复用本地构建 === true) {
         忽略名单 = 忽略名单.filter((项) => {
           return 项 !== 'dist' && 项 !== 'dist/**' && 项 !== '/dist' && 项 !== '/dist/**'
         })
-        let Docker忽略文件相对路径 = '.dockerignore'
-        let Docker忽略内容 = fs.readFileSync(path.resolve(本地根目录, Docker忽略文件相对路径), 'utf8')
-        忽略名单.push(Docker忽略文件相对路径)
-        覆盖文本文件组.push({
-          相对路径: Docker忽略文件相对路径,
-          内容: `${Docker忽略内容.trimEnd()}\n\n# 远程部署复用本地构建产物\n!dist\n!dist/**\n`,
-        })
+        Docker忽略内容 = `${Docker忽略内容.trimEnd()}\n\n# 远程部署复用本地构建产物\n!dist\n!dist/**\n`
       }
+      忽略名单.push(Docker忽略文件相对路径)
+      覆盖文本文件组.push({ 相对路径: Docker忽略文件相对路径, 内容: Docker忽略内容 })
       await 压缩项目({ 输出路径: 本地压缩包路径, 源码目录: 本地根目录, 忽略名单, 日志, 强制包含文件组, 覆盖文本文件组 })
 
       日志.打印(`🧹 清理并创建远程上传目录...`)
@@ -349,7 +328,8 @@ async function 主函数(): Promise<void> {
 
       日志.打印(`🔨 正在使用 ${compose命令} 构建镜像...`)
       let 构建目录 = path.posix.resolve(远程构建docker目录, 环境)
-      let 构建命令 = `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} build ${镜像参数}`
+      let 相对环境文件 = 获得相对环境文件路径(环境)
+      let 构建命令 = `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} build ${镜像参数}`
       if (使用缓存 === false) {
         构建命令 += ' --no-cache'
       }
@@ -365,36 +345,105 @@ async function 主函数(): Promise<void> {
       日志.打印(`📂 确保远程运行目录存在: ${远程运行目录}`)
       await 执行远程命令(sshClient, `mkdir -p -- ${转义PosixShell参数(远程运行目录)}`)
 
+      let 相对环境文件 = 获得相对环境文件路径(环境)
       日志.打印(`🔍 记录部署前的镜像 ID...`)
-      let 旧镜像列表 = await 获取Compose镜像列表(sshClient, docker文件目录, `${项目名称}-${环境}`, compose命令)
+      let 旧镜像列表 = await 获取Compose镜像列表(
+        sshClient,
+        docker文件目录,
+        `${项目名称}-${环境}`,
+        compose命令,
+        相对环境文件,
+      )
+      let 原始旧服务镜像快照 = await 获取Compose服务镜像快照(
+        sshClient,
+        docker文件目录,
+        项目名称,
+        环境,
+        compose命令,
+        相对环境文件,
+      )
+      let 旧服务镜像快照 =
+        原始旧服务镜像快照 === null
+          ? null
+          : await 保留Compose服务镜像(sshClient, 原始旧服务镜像快照, `${环境}-${Date.now().toString()}`)
       日志.打印(`📊 当前项目使用的镜像 ID 列表: [${旧镜像列表.join(', ') === '' ? '无' : 旧镜像列表.join(', ')}]`)
+      let 部署后镜像列表: string[] | null = null
+      try {
+        日志.打印(`📦 解压到运行目录...`)
+        await 执行远程命令(
+          sshClient,
+          `tar -xzf ${转义PosixShell参数(远程压缩包路径)} -C ${转义PosixShell参数(远程运行目录)}`,
+        )
 
-      日志.打印(`📦 解压到运行目录...`)
-      await 执行远程命令(
-        sshClient,
-        `tar -xzf ${转义PosixShell参数(远程压缩包路径)} -C ${转义PosixShell参数(远程运行目录)}`,
-      )
+        日志.打印(`🔨 正在构建项目镜像 (此时旧服务仍在运行)...`)
+        let 构建命令 = `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} build ${镜像参数}`
+        if (使用缓存 === false) {
+          构建命令 += ' --no-cache'
+        }
+        await 执行远程命令(sshClient, 构建命令, { 工作目录: docker文件目录 })
 
-      日志.打印(`🔨 正在构建项目镜像 (此时旧服务仍在运行)...`)
-      let 构建命令 = `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} build ${镜像参数}`
-      if (使用缓存 === false) {
-        构建命令 += ' --no-cache'
+        let 数据库准备结果 = await 执行数据库预演与准备({
+          sshClient,
+          日志,
+          环境,
+          远程运行目录,
+          docker文件目录,
+          项目名称,
+          compose命令,
+          相对环境文件,
+        })
+
+        try {
+          日志.打印(`🚀 正在启动新服务...`)
+          await 执行远程命令(
+            sshClient,
+            `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} up -d --remove-orphans`,
+            { 工作目录: docker文件目录 },
+          )
+          日志.打印(`🩺 正在验证新服务是否稳定就绪...`)
+          await 等待Compose应用就绪(sshClient, docker文件目录, 项目名称, 环境, compose命令, 相对环境文件)
+          日志.打印(`✅ 新服务已连续通过健康检查。`)
+        } catch (启动错误) {
+          try {
+            await 执行新服务失败回滚({
+              sshClient,
+              日志,
+              数据库准备结果,
+              旧服务镜像快照,
+              docker文件目录,
+              项目名称,
+              环境,
+              compose命令,
+              相对环境文件,
+            })
+          } catch (回滚错误) {
+            throw new AggregateError([启动错误, 回滚错误], '新服务启动失败，且自动回滚失败')
+          }
+          throw 启动错误
+        }
+
+        日志.打印(`✅ 确认部署后的新镜像状态...`)
+        部署后镜像列表 = await 获取Compose镜像列表(
+          sshClient,
+          docker文件目录,
+          `${项目名称}-${环境}`,
+          compose命令,
+          相对环境文件,
+        )
+        日志.打印(
+          `📊 部署后项目使用的镜像 ID 列表: [${部署后镜像列表.join(', ') === '' ? '无' : 部署后镜像列表.join(', ')}]`,
+        )
+
+        日志.打印(`🧹 正在对比并清理不再使用的旧镜像...`)
+        let 待清理旧镜像 = 获得非回滚旧镜像列表(旧镜像列表, 重部署前镜像列表, 旧服务镜像快照?.镜像ID)
+        await 清理旧镜像(sshClient, 待清理旧镜像, 部署后镜像列表, 日志)
+      } finally {
+        if (旧服务镜像快照 !== null) await 清理Compose服务回滚镜像(sshClient, 旧服务镜像快照)
       }
-      await 执行远程命令(sshClient, 构建命令, { 工作目录: docker文件目录 })
-
-      日志.打印(`🚀 正在启动新服务 (实现极短停机更新)...`)
-      await 执行远程命令(
-        sshClient,
-        `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} up -d --remove-orphans`,
-        { 工作目录: docker文件目录 },
-      )
-
-      日志.打印(`✅ 确认部署后的新镜像状态...`)
-      let 新镜像列表 = await 获取Compose镜像列表(sshClient, docker文件目录, `${项目名称}-${环境}`, compose命令)
-      日志.打印(`📊 部署后项目使用的镜像 ID 列表: [${新镜像列表.join(', ') === '' ? '无' : 新镜像列表.join(', ')}]`)
-
-      日志.打印(`🧹 正在对比并清理不再使用的旧镜像...`)
-      await 清理旧镜像(sshClient, Array.from(new Set([...旧镜像列表, ...重部署前镜像列表])), 新镜像列表, 日志)
+      if (旧服务镜像快照 !== null) {
+        日志.打印(`🧹 新服务已稳定就绪，清理部署前的旧服务镜像...`)
+        await 清理旧镜像(sshClient, [旧服务镜像快照.镜像ID], 部署后镜像列表, 日志)
+      }
 
       日志.打印(`✨ 所有操作均已完成`)
     }
@@ -410,14 +459,21 @@ async function 主函数(): Promise<void> {
         return
       }
 
+      let 相对环境文件 = 获得相对环境文件路径(环境)
       日志.打印(`🔍 停止前的镜像 ID...`)
-      let 待清理镜像列表 = await 获取Compose镜像列表(sshClient, docker文件目录, `${项目名称}-${环境}`, compose命令)
+      let 待清理镜像列表 = await 获取Compose镜像列表(
+        sshClient,
+        docker文件目录,
+        `${项目名称}-${环境}`,
+        compose命令,
+        相对环境文件,
+      )
       日志.打印(`📊 待清理的镜像 ID 列表: [${待清理镜像列表.join(', ') === '' ? '无' : 待清理镜像列表.join(', ')}]`)
 
       日志.打印(`🛑 正在停止并移除容器...`)
       await 执行远程命令(
         sshClient,
-        `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} down --remove-orphans`,
+        `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} down --remove-orphans`,
         { 工作目录: docker文件目录 },
       )
 
@@ -438,10 +494,13 @@ async function 主函数(): Promise<void> {
         return
       }
 
+      let 相对环境文件 = 获得相对环境文件路径(环境)
       日志.打印(`🔄 正在重启容器...`)
-      await 执行远程命令(sshClient, `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} restart`, {
-        工作目录: docker文件目录,
-      })
+      await 执行远程命令(
+        sshClient,
+        `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} restart`,
+        { 工作目录: docker文件目录 },
+      )
 
       日志.打印(`✨ 重启指令已发送`)
     }
@@ -464,11 +523,18 @@ async function 主函数(): Promise<void> {
         for (let 某个环境 of 环境列表) {
           let 某个环境目录 = path.posix.resolve(运行根目录, 某个环境, 'deploy', 某个环境)
           if ((await 远程路径是否存在(sshClient, 某个环境目录)) === true) {
+            let 相对环境文件 = 获得相对环境文件路径(某个环境)
             日志.打印(`🛑 正在停止并清理环境: ${某个环境} ...`)
-            let 镜像ID列表 = await 获取Compose镜像列表(sshClient, 某个环境目录, `${项目名称}-${某个环境}`, compose命令)
+            let 镜像ID列表 = await 获取Compose镜像列表(
+              sshClient,
+              某个环境目录,
+              `${项目名称}-${某个环境}`,
+              compose命令,
+              相对环境文件,
+            )
             await 执行远程命令(
               sshClient,
-              `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${某个环境}`)} down --remove-orphans`,
+              `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${某个环境}`)} down --remove-orphans`,
               { 工作目录: 某个环境目录, 抛出错误: false },
             )
             await 清理旧镜像(sshClient, 镜像ID列表, [], 日志)
@@ -487,64 +553,7 @@ async function 主函数(): Promise<void> {
     // 模式: 数据同步
     // ====================
     if (模式 === 'sync-to-local' || 模式 === 'sync-to-server') {
-      let 数据库文件名 = 环境 === 'production' ? 'prod-web.db' : 'dev-web.db'
-      let 本地数据库路径 = path.join(本地根目录, 'db', 数据库文件名)
-      let 远程数据库路径 = path.posix.join(远程运行目录, 'db', 数据库文件名)
-
-      if (模式 === 'sync-to-local') {
-        日志.打印(`🔄 模式: 同步服务器数据到本地 [${数据库文件名}]`)
-
-        // 1. 检查远程文件是否存在
-        let 结果 = await 执行远程命令(sshClient, `[ -f ${转义PosixShell参数(远程数据库路径)} ]`, {
-          打印输出: false,
-          抛出错误: false,
-        })
-        if (结果.code !== 0) {
-          throw new Error(`远程数据库文件不存在: ${远程数据库路径}`)
-        }
-
-        // 2. 备份本地文件
-        if (fs.existsSync(本地数据库路径) === true) {
-          let 时间戳 = new Date().toISOString().replace(/[:.]/g, '-')
-          let 备份路径 = 本地数据库路径.replace(/\.db$/, `.${时间戳}.bak.db`)
-          日志.打印(`📦 正在备份本地数据库到: ${备份路径}`)
-          fs.copyFileSync(本地数据库路径, 备份路径)
-        }
-
-        // 3. 下载文件
-        日志.打印(`⬇️ 正在从服务器下载数据库...`)
-        await 下载文件(sshClient, 远程数据库路径, 本地数据库路径)
-        日志.打印(`✨ 同步完成: 服务器 -> 本地`)
-      }
-
-      if (模式 === 'sync-to-server') {
-        日志.打印(`🔄 模式: 同步本地数据到服务器 [${数据库文件名}]`)
-
-        // 1. 检查本地文件是否存在
-        if (fs.existsSync(本地数据库路径) === false) {
-          throw new Error(`本地数据库文件不存在: ${本地数据库路径}`)
-        }
-
-        // 2. 备份远程文件
-        let 远程是否存在 = await 执行远程命令(sshClient, `[ -f ${转义PosixShell参数(远程数据库路径)} ]`, {
-          打印输出: false,
-          抛出错误: false,
-        })
-        if (远程是否存在.code === 0) {
-          let 时间戳 = new Date().toISOString().replace(/[:.]/g, '-')
-          let 备份路径 = 远程数据库路径.replace(/\.db$/, `.${时间戳}.bak.db`)
-          日志.打印(`📦 正在备份服务器数据库到: ${备份路径}`)
-          await 执行远程命令(sshClient, `cp -- ${转义PosixShell参数(远程数据库路径)} ${转义PosixShell参数(备份路径)}`)
-        } else {
-          // 确保远程目录存在
-          await 执行远程命令(sshClient, `mkdir -p -- ${转义PosixShell参数(path.posix.dirname(远程数据库路径))}`)
-        }
-
-        // 3. 上传文件
-        日志.打印(`⬆️ 正在上传数据库到服务器...`)
-        await 上传文件(sshClient, 本地数据库路径, 远程数据库路径)
-        日志.打印(`✨ 同步完成: 本地 -> 服务器`)
-      }
+      await 执行数据库同步({ sshClient, 日志, 模式, 环境, 本地根目录, 远程运行目录 })
     }
 
     // ====================
@@ -552,15 +561,17 @@ async function 主函数(): Promise<void> {
     // ====================
     if (模式 === 'logs' || 模式 === 'run' || 模式 === 'restart' || 模式 === 'redeploy') {
       let docker文件目录 = path.posix.resolve(远程运行部署目录, 环境)
+      let 相对环境文件 = 获得相对环境文件路径(环境)
       日志.打印('--- 正在同步服务器实时日志 (按 Ctrl+C 退出) ---')
       await 执行远程命令(
         sshClient,
-        `${compose命令} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} logs -f --tail 500`,
+        `${compose命令} --env-file ${转义PosixShell参数(相对环境文件)} -p ${转义PosixShell参数(`${项目名称}-${环境}`)} logs -f --tail 500`,
         { 工作目录: docker文件目录 },
       )
     }
   } finally {
     sshClient.dispose()
+    删除发布信息(本地根目录)
     if (fs.existsSync(本地压缩包路径) === true) {
       日志.打印(`🧹 运行结束清理本地文件...`)
       fs.unlinkSync(本地压缩包路径)

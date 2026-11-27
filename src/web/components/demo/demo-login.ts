@@ -32,7 +32,7 @@ export class 演示登录组件 extends 组件基类<发出事件类型, 监听�
             userName: 数据.username,
             userPassword: 数据.password,
           })
-          API管理器.设置token(响应.token)
+          await API管理器.设置token(响应.token)
           window.location.assign('/demo/index.html')
         } catch (错误) {
           结果.textContent = 错误 instanceof Error ? 错误.message : '登录失败'

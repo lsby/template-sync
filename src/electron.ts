@@ -3,11 +3,11 @@ import fs from 'fs'
 import path from 'path'
 import { 应用单例 } from './app/app'
 import { 计算补偿后的窗口配置, 验证并修正窗口 } from './electron/multi-display'
-import { 检查端口可用, 获取随机可用端口 } from './electron/port-utils'
+import { 检查端口可用, 等待端口就绪, 获取随机可用端口 } from './electron/port-utils'
 import { 注册模板同步IPC } from './electron/template-sync-ipc'
 import { 保存窗口状态, 检查窗口是否在可见区域内, 获取默认窗口位置, 读取窗口状态 } from './electron/window-state'
-import { 环境变量 } from './global/env'
-import { globalLog } from './global/global'
+import { 获得环境变量 } from './global/env/env'
+import { 全局资源 } from './global/global'
 import { 启动异常兜底 } from './tools/fallback'
 
 let 是否允许退出 = false
@@ -61,19 +61,19 @@ let 窗口状态路径 = path.join(用户数据目录, 'window-state.json')
  * - 加载应用页面
  */
 async function 创建主窗口(): Promise<void> {
-  let log = globalLog.extend('electron')
-  let 开发环境 = 环境变量.NODE_ENV === 'development'
+  let log = 全局资源.获得日志().extend('electron')
+  let 开发环境 = 获得环境变量().NODE_ENV === 'development'
 
-  let 端口 = 环境变量.WEB_PORT
+  let 端口 = 获得环境变量().WEB_PORT
 
   if (开发环境 === false) {
-    端口 = 环境变量.APP_PORT
+    端口 = 获得环境变量().APP_PORT
     // 生产环境下：先处理端口冲突（先检查后启动）
     if ((await 检查端口可用(端口)) === false) {
       端口 = await 获取随机可用端口()
       // 覆盖环境变量，这样稍后启动的服务器就会使用新端口
-      环境变量.APP_PORT = 端口
-      环境变量.WEB_PORT = 端口
+      获得环境变量().APP_PORT = 端口
+      获得环境变量().WEB_PORT = 端口
       await log.info(`默认端口被占用，已切换为随机端口: ${端口}`)
     }
 
@@ -87,6 +87,16 @@ async function 创建主窗口(): Promise<void> {
     if (已经启动服务器 === false) {
       已经启动服务器 = true
       await main()
+    }
+
+    await log.info(`开发环境: 等待前端开发服务就绪 (127.0.0.1:${端口})...`)
+    let 前端就绪 = await 等待端口就绪(端口, 60, 500)
+    if (前端就绪 === false) {
+      await log.error(
+        `前端服务未能在规定时间内就绪 (127.0.0.1:${端口})，Electron 退出。请检查前端开发服务是否正常启动。`,
+      )
+      await 关闭并退出Electron(1)
+      throw new Error(`前端服务未能在规定时间内就绪 (127.0.0.1:${端口})`)
     }
   }
 
@@ -170,22 +180,21 @@ async function 创建主窗口(): Promise<void> {
     await 验证并修正窗口(主窗口, 保存的状态)
   }
 
-  if (保存的状态 !== null && 使用保存的位置 === true) {
-    if (保存的状态.isMaximized === true) {
-      await log.info('恢复最大化状态')
-      主窗口.maximize()
-    }
-    if (保存的状态.isFullScreen === true) {
-      await log.info('恢复全屏状态')
-      主窗口.setFullScreen(true)
-    }
-  }
-
   主窗口.once('ready-to-show', async () => {
     if (主窗口 !== null) {
       let 显示前的边界 = 主窗口.getBounds()
       await log.info('窗口显示前的边界:', 显示前的边界)
       主窗口.show()
+      if (保存的状态 !== null && 使用保存的位置 === true) {
+        if (保存的状态.isMaximized === true) {
+          await log.info('恢复最大化状态')
+          主窗口.maximize()
+        }
+        if (保存的状态.isFullScreen === true) {
+          await log.info('恢复全屏状态')
+          主窗口.setFullScreen(true)
+        }
+      }
     }
   })
 
