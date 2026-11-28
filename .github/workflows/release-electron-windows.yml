@@ -18,6 +18,10 @@ jobs:
   release-electron:
     runs-on: windows-latest
     steps:
+      - name: 保持仓库原始换行
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -29,13 +33,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      # Windows 下使用 hoisted 布局，避免 Electron/Parcel 的深层 pnpm 路径问题。
-      - name: 配置依赖布局
-        shell: pwsh
-        run: pnpm config set node-linker hoisted
-
       - name: 安装依赖
-        run: pnpm install --frozen-lockfile --package-import-method=copy
+        run: pnpm install --frozen-lockfile --config.node-linker=isolated --package-import-method=copy
 
       - name: 恢复项目配置密钥
         shell: pwsh
